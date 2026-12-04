@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,10 +15,6 @@ from deep_translator import GoogleTranslator
 st.set_page_config(page_title="Ren'Py ke Indonesia")
 st.title("Ren'Py → Indonesia Translator")
 st.caption("Mendukung .rpy dan .rpyc. Tag { }, [ ], \\n, ... dan baris `old` dilindungi.")
-
-UNRPYC_PATH = os.environ.get(
-    "UNRPYC_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unrpyc.py")
-)
 
 STRING_RE = re.compile(r'^(\s*(?!old\b)(?:[A-Za-z_]\w*\s+)?)"((?:\\.|[^"\\])+)"(.*)$')
 TAG_RE = re.compile(r'(\{[^}]*\}|\[[^\]]*\]|\\n)')
@@ -138,6 +135,7 @@ with st.sidebar:
     fast = st.checkbox("Mode cepat (gabung banyak baris per request)", value=True,
                        help="Matikan kalau hasil terjemahan terasa tertukar antar baris.")
     show_preview = st.checkbox("Tampilkan preview perubahan", value=True)
+    renpy_ver = st.radio("Versi Engine Game (.rpyc)", ["Ren'Py 8 (Game Baru)", "Ren'Py 7 (Game Lama)"], index=0)
 
 files = st.file_uploader("Upload file .rpy / .rpyc", type=["rpy", "rpyc"],
                          accept_multiple_files=True)
@@ -154,34 +152,53 @@ def decode_bytes(raw):
         return raw.decode("cp1252", errors="replace")
 
 
-def decompile_rpyc(data, name):
-    """Decompile .rpyc ke teks .rpy lewat unrpyc. Return (teks, error)."""
-    if not os.path.exists(UNRPYC_PATH):
-        return None, f"unrpyc.py tidak ditemukan di: {UNRPYC_PATH}"
+def decompile_rpyc(data, name, use_dev=True):
+    """Decompile .rpyc ke teks .rpy lewat unrpyc otomatis."""
+    branch = "dev" if use_dev else "master"
+    unrpyc_dir = os.path.join(tempfile.gettempdir(), f"unrpyc_tool_{branch}")
+    unrpyc_script = os.path.join(unrpyc_dir, "unrpyc.py")
+
+    if not os.path.exists(unrpyc_script):
+        os.makedirs(unrpyc_dir, exist_ok=True)
+        zip_path = os.path.join(unrpyc_dir, "unrpyc.zip")
+        try:
+            urllib.request.urlretrieve(
+                f"https://github.com{branch}.zip",
+                zip_path,
+            )
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(unrpyc_dir)
+            extracted = os.path.join(unrpyc_dir, f"unrpyc-{branch}")
+            for item in os.listdir(extracted):
+                os.replace(os.path.join(extracted, item), os.path.join(unrpyc_dir, item))
+        except Exception as e:
+            return None, f"Gagal mengunduh unrpyc: {e}"
+
     with tempfile.TemporaryDirectory() as tmp:
         src = os.path.join(tmp, os.path.basename(name))
         with open(src, "wb") as f:
             f.write(data)
         try:
-            proc = subprocess.run([sys.executable, UNRPYC_PATH, "-c", src],
+            proc = subprocess.run([sys.executable, unrpyc_script, "-c", src],
                                   capture_output=True, text=True, timeout=180, cwd=tmp)
         except Exception as e:
             return None, f"Gagal menjalankan unrpyc: {e}"
         out = os.path.splitext(src)[0] + ".rpy"
         if not os.path.exists(out):
-            return None, f"Decompile gagal.\n{proc.stdout}\n{proc.stderr}"
+            return None, f"Decompile gagal. Coba ganti versi Ren'Py di menu samping (kiri atas).\n{proc.stdout}\n{proc.stderr}"
         with open(out, "rb") as f:
             return decode_bytes(f.read()), None
 
 
 if files and st.button("TERJEMAHKAN KE INDONESIA", type="primary", use_container_width=True):
     results = {}
+    use_dev = renpy_ver.startswith("Ren'Py 8")
     for f in files:
         raw = f.read()
         base, ext = os.path.splitext(f.name)
         if ext.lower() == ".rpyc":
             with st.spinner(f"Decompile {f.name}..."):
-                content, err = decompile_rpyc(raw, f.name)
+                content, err = decompile_rpyc(raw, f.name, use_dev=use_dev)
             if err:
                 st.error(f"{f.name}: {err}")
                 continue
